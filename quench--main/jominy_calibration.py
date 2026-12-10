@@ -1,31 +1,15 @@
 import numpy as np
 from metallurgy_solver_1d import calculate_pags
-from hardness_utils import max_martensite_hrc
+from hardness_utils import max_martensite_hrc, grossmann_di_inch
 
-# ASTM A255 Grossmann base diameter curve (inches at ASTM grain size G = 7), peaking near 0.80 wt% C
-_C_KNOTS = np.array([0.05, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00, 1.10])
-_DBASE_G7 = np.array([0.05, 0.09, 0.14, 0.18, 0.215, 0.245, 0.270, 0.290, 0.300, 0.285, 0.265, 0.245])
+from hardness_utils import grossmann_di_inch
+
 
 def calculate_ideal_diameter_DI(comp, astm_G=7.0):
     """Grossmann ideal critical diameter DI (inches, mm) from chemistry and grain size."""
-    C = comp.get('C', 0.40)
-    Mn = comp.get('Mn', 0.80)
-    Si = comp.get('Si', 0.25)
-    Cr = comp.get('Cr', 0.0)
-    Ni = comp.get('Ni', 0.0)
-    Mo = comp.get('Mo', 0.0)
-
-    D_base = float(np.interp(C, _C_KNOTS, _DBASE_G7)) * (1.0 - 0.05 * (astm_G - 7.0))
-    D_base = max(D_base, 0.01)
-
-    f_Mn = 1.0 + 3.333 * Mn if Mn <= 1.2 else 1.0 + 3.333 * 1.2 + 5.1 * (Mn - 1.2)
-    f_Si = 1.0 + 0.70 * Si
-    f_Cr = 1.0 + 2.16 * Cr
-    f_Ni = 1.0 + 0.363 * Ni
-    f_Mo = 1.0 + 3.00 * Mo
-
-    DI_inch = D_base * f_Mn * f_Si * f_Cr * f_Ni * f_Mo
+    DI_inch = grossmann_di_inch(comp, astm_G)
     return float(DI_inch), float(DI_inch * 25.4)
+
 
 JOMINY_FIT = {"k": 2.376, "p": 1.449, "n": 1.728, "hrc_fp": 22.0}
 

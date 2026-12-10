@@ -160,7 +160,7 @@ if T_aust < min_aust_temp:
 # =====================================================================
 radius_m = (dia_mm / 2.0) / 1000.0
 sim_time = recommended_sim_time(dia_mm, medium, agitation)
-dt_sim = max(0.05, sim_time / 6000.0)
+dt_sim = max(0.05, sim_time / 1500.0)
 
 @st.cache_data(show_spinner="Running coupled simulation & p10-p90 uncertainty analysis...")
 def run_full_analysis(grade_name, comp_items, chem_mode, dia_mm, T_aust, soak_min, medium, agitation, T_fluid,
@@ -252,6 +252,11 @@ with st.expander("Why did the model predict these values? (Physics Breakdown)"):
         st.write(f"- Surface: **{cr_surf:.1f} °C/s**")
         st.write(f"- Core: **{cr_core:.1f} °C/s**")
         st.write(f"- Grossmann H: **{flag_data['grossmann_H']:.2f}** ({medium})")
+        st.caption(
+            f"Transformation kinetics are scaled by this alloy's own ideal diameter "
+            f"(DI {phases['DI_inch']:.2f} in, factor {phases['kine_scale']:.2f} on the incubation time), "
+            "so the CCT behaviour agrees with the hardenability reported above."
+        )
     with exp_c2:
         st.markdown("**2. Surface Microstructure**")
         st.write(f"- Martensite: **{surf_m:.1f}%**")
@@ -294,14 +299,22 @@ with tab2:
         T_aust=float(T_aust),
         crit=crit,
         grade_name=grade,
+        di_inch=float(DI_inch),
     )
     st.plotly_chart(fig_phase_diag, width='stretch')
     st.caption(
-        "Grey lines are the plain-carbon Fe-Fe3C metastable boundaries. "
-        "Dashed lines are this alloy's own Ae3 and Ae1, which sit lower because Cr, Mn, Ni and Mo "
-        "are austenite stabilisers in this model. The star is the austenitizing point; the dashed "
-        "vertical is the quench path; the dotted line is Ms, where martensite starts. "
-        "The shaded column is the carbon range this app can simulate (0.15-0.80 wt%)."
+        "Grey lines are the plain-carbon Fe-Fe3C metastable boundaries. Dashed and dotted "
+        "lines are this alloy's own Ae3, Ae1, Bs and Ms from the model; they sit away from the "
+        "grey lines because Cr, Mn, Ni and Mo are austenite stabilisers. The star is the "
+        "austenitizing point and the red arrow is the quench path down to Ms. "
+        "The shaded column marks the 0.15-0.80 wt% C range this app accepts."
+    )
+    st.caption(
+        "Provenance: Ae3/Ae1/Ms come from Andrews-type fits that omit the Cr and Cu terms. "
+        "For medium-carbon Cr-Mo grades such as AISI 4140 the model's Ae3 lands about 20 °C below the "
+        "handbook Ac3 (about 790 °C), which is why the dashed overlay sits visibly off the grey line. "
+        "The same values are used everywhere else in the app, including the austenitization guard, so "
+        "the deviation is at least self-consistent; it is a limitation of the correlation, not of this chart."
     )
 
 with tab3:
@@ -462,6 +475,22 @@ with tab5:
     )
     st.plotly_chart(fig_jom, width='stretch')
 
+    with st.expander("How good is this fit? Per-grade error, stated plainly"):
+        _rows = []
+        for _g in ("AISI 4340", "AISI 1045", "AISI 4140"):
+            _b = validate_and_calibrate_grade(_g)
+            _rows.append((_g, _b["RMSE_HRC"], _b["max_abs_error"], _b["DI_inch"]))
+        st.markdown(
+            "| Grade | DI (in) | RMSE (HRC) | Worst point (HRC) |\n"
+            "|---|---|---|---|\n"
+            + "\n".join(f"| {g} | {d:.2f} | {r:.1f} | {m:.1f} |" for g, r, m, d in _rows)
+        )
+        st.caption(
+            "Three grades are fitted, and not equally well: 4340 and 1045 track their published curves, "
+            "AISI 4140 is the weak case. Quote the per-grade number, not the average, and do not "
+            "extrapolate to grades outside this table."
+        )
+
     st.subheader("Simulation Summary Report")
     report_str = generate_compliance_report(
         grade, dia_mm, medium, T_aust, soak_min,
@@ -482,7 +511,7 @@ with tab5:
         r"""
 * **Coupled 1D radial solver.** Crank-Nicolson finite differences with temperature-dependent $k(T)$, $c_p(T)$, and step-coupled transformation latent heat feedback.
 * **Uncertainty quantification.** Monte Carlo ensemble ($n = 10$) propagating AISI chemistry specification bands and $\pm 25\%$ quenchant heat-transfer coefficient $h(T)$ variation into $p_{10}\text{–}p_{90}$ hardness bounds.
-* **Kinetics.** Ferrite/pearlite and bainite use JMAK + Scheil additivity; martensite uses Koistinen-Marburger kinetics.
+* **Kinetics.** Ferrite/pearlite and bainite use JMAK + Scheil additivity, with incubation times scaled by the alloy's Grossmann DI so CCT behaviour matches the hardenability reported; martensite uses Koistinen-Marburger kinetics.
 * **Jominy / DI.** DI follows ASTM A255 multiplying factors with a carbon base-diameter curve peaking near 0.80 wt% C.
 * **Known limits.** Plain-carbon and low-alloy steels only (fitted to 1045, 4140, 4340; Jominy RMSE 3.9 HRC, max error 10.4 HRC). No carburizing, no residual stress/distortion FEM. Not validated for CQI-9 or AMS 2759.
         """

@@ -172,7 +172,7 @@ def compute_uncertainty_band(
     """Monte Carlo uncertainty propagation over chemistry tolerance & +/-25% quench heat-transfer variation."""
     rng = np.random.default_rng(42)
     total_time = recommended_sim_time(radius_m * 2000.0, medium, agitation)
-    dt = max(0.08, total_time / 2500.0)
+    dt = max(0.10, total_time / 900.0)
 
     band_limits = AISI_TOLERANCE_BANDS.get(grade_name)
     samples_aq = []

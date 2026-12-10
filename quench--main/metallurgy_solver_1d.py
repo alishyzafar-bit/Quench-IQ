@@ -1,8 +1,13 @@
 import numpy as np
-from hardness_utils import hv_to_hrc, max_martensite_hrc
+from hardness_utils import hv_to_hrc, max_martensite_hrc, grossmann_di_inch
 from thermal_solver_1d import crank_nicolson_step
 
 # Transformation latent heats [J/kg]
+# Hardenability calibration: transformation kinetics are scaled by the alloy's own
+# Grossmann ideal diameter, so the CCT behaviour agrees with the DI the app reports.
+DI_REFERENCE_INCH = 0.90      # a plain 1045-type steel: unmodified kinetics
+HARDENABILITY_EXPONENT = 1.0  # incubation time scales with the DI ratio (1.0 = linear)
+
 LATENT_HEAT = {
     "fp": 75000.0,
     "bainite": 78000.0,
@@ -48,7 +53,7 @@ def calculate_critical_temps(comp, d_gamma_um=20.0):
     )
     return {"Ae3": float(Ae3), "Ae1": float(Ae1), "Bs": float(Bs), "Ms": float(Ms)}
 
-def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps):
+def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps, kine_scale=1.0):
     C = comp.get('C', 0.40)
     Mn = comp.get('Mn', 0.80)
     Cr = comp.get('Cr', 0.0)
@@ -57,7 +62,7 @@ def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps):
 
     alloy_factor = np.exp(1.8 * C + 0.9 * Mn + 1.1 * Cr + 0.4 * Ni + 1.6 * Mo)
     grain_factor = (d_gamma_um / 20.0) ** 0.35
-    retardation = alloy_factor * grain_factor
+    retardation = alloy_factor * grain_factor * kine_scale
 
     if phase == "ferrite_pearlite":
         Ae3 = temps["Ae3"]
@@ -87,7 +92,7 @@ def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps):
 
     return np.inf, 0.0, 1.0
 
-def _step_phase_kinetics(T_prev, T_curr, dt, state, comp, d_gamma, temps):
+def _step_phase_kinetics(T_prev, T_curr, dt, state, comp, d_gamma, temps, kine_scale=1.0):
     """Advance phase fractions for all nodes over one time step dt and return increments."""
     n_nodes = len(T_curr)
     Ms = temps["Ms"]
@@ -112,7 +117,7 @@ def _step_phase_kinetics(T_prev, T_curr, dt, state, comp, d_gamma, temps):
 
         # 1. Ferrite / Pearlite (JMAK + Scheil additivity)
         if temps["Bs"] < T_avg < temps["Ae3"]:
-            tau_inc, b, n = jmak_incubation_and_rate(T_avg, "ferrite_pearlite", comp, d_gamma, temps)
+            tau_inc, b, n = jmak_incubation_and_rate(T_avg, "ferrite_pearlite", comp, d_gamma, temps, kine_scale)
             if state["scheil_fp"][node] < 1.0:
                 state["scheil_fp"][node] += dt / tau_inc
             else:
@@ -126,7 +131,7 @@ def _step_phase_kinetics(T_prev, T_curr, dt, state, comp, d_gamma, temps):
         # 2. Bainite (JMAK + Scheil additivity)
         x_aust_rem = max(0.0, 1.0 - (x_fp + x_b + x_m))
         if Ms < T_avg <= temps["Bs"] and x_aust_rem > 1e-5:
-            tau_inc, b, n = jmak_incubation_and_rate(T_avg, "bainite", comp, d_gamma, temps)
+            tau_inc, b, n = jmak_incubation_and_rate(T_avg, "bainite", comp, d_gamma, temps, kine_scale)
             if state["scheil_b"][node] < 1.0:
                 state["scheil_b"][node] += dt / tau_inc
             else:
@@ -159,6 +164,8 @@ def run_coupled_quench_simulation(
     """Coupled 1D thermal + metallurgical loop where actual phase increments feed back latent heat."""
     d_gamma, astm_G = calculate_pags(T_aust_C, soak_time_min)
     temps = calculate_critical_temps(comp, d_gamma)
+    DI_inch = grossmann_di_inch(comp, astm_G)
+    kine_scale = (max(DI_inch, 0.2) / DI_REFERENCE_INCH) ** HARDENABILITY_EXPONENT
 
     dr = radius_m / (n_nodes - 1)
     r = np.linspace(0, radius_m, n_nodes)
@@ -183,7 +190,7 @@ def run_coupled_quench_simulation(
         T_new = crank_nicolson_step(
             T, r, dr, dt, radius_m, T_fluid, medium, agitation, rho, cp_latent_boost
         )
-        dx_fp, dx_b, dx_m = _step_phase_kinetics(T, T_new, dt, state, comp, d_gamma, temps)
+        dx_fp, dx_b, dx_m = _step_phase_kinetics(T, T_new, dt, state, comp, d_gamma, temps, kine_scale)
 
         # Feed actual latent heat released in this step into effective cp for the next step
         for node in range(n_nodes):
@@ -203,6 +210,8 @@ def run_coupled_quench_simulation(
         "PAGS_um": d_gamma,
         "ASTM_G": astm_G,
         "critical_temps": temps,
+        "DI_inch": DI_inch,
+        "kine_scale": kine_scale,
         "X_fp": state["x_fp"],
         "X_bainite": state["x_b"],
         "X_martensite": state["x_m"],

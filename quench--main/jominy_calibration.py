@@ -1,8 +1,9 @@
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 from metallurgy_solver_1d import calculate_pags
 from hardness_utils import max_martensite_hrc, grossmann_di_inch
-
-from hardness_utils import grossmann_di_inch
 
 
 def calculate_ideal_diameter_DI(comp, astm_G=7.0):
@@ -38,26 +39,17 @@ def predict_jominy_curve(comp, T_aust_C=850.0, soak_time_min=30.0):
         "IH_HRC": IH,
     }
 
-ASM_BENCHMARKS = {
-    "AISI 4140": {
-        "comp": {'C': 0.40, 'Mn': 0.85, 'Si': 0.25, 'Cr': 1.00, 'Ni': 0.15, 'Mo': 0.20},
-        "T_aust": 845.0,
-        "j_pos": np.array([1, 2, 4, 6, 8, 12, 16, 24, 32]),
-        "exp_HRC": np.array([57.0, 56.5, 55.0, 52.5, 49.0, 42.0, 37.5, 33.0, 31.0])
-    },
-    "AISI 4340": {
-        "comp": {'C': 0.40, 'Mn': 0.70, 'Si': 0.25, 'Cr': 0.80, 'Ni': 1.80, 'Mo': 0.25},
-        "T_aust": 845.0,
-        "j_pos": np.array([1, 2, 4, 6, 8, 12, 16, 24, 32]),
-        "exp_HRC": np.array([57.5, 57.0, 56.5, 56.0, 55.5, 54.0, 52.0, 48.0, 45.0])
-    },
-    "AISI 1045": {
-        "comp": {'C': 0.45, 'Mn': 0.75, 'Si': 0.22, 'Cr': 0.05, 'Ni': 0.05, 'Mo': 0.01},
-        "T_aust": 845.0,
-        "j_pos": np.array([1, 2, 4, 6, 8, 12, 16, 24, 32]),
-        "exp_HRC": np.array([59.0, 54.0, 34.0, 29.0, 27.0, 25.0, 24.0, 22.0, 21.0])
-    }
-}
+def _load_benchmarks():
+    """Jominy points from validation_data (attributed to SAE J1268 / ASTM A255)."""
+    d = pd.read_csv(Path(__file__).parent / "validation_data" / "jominy_and_bar_benchmarks.csv")
+    out = {}
+    for grade, g in d[d.test_type == "jominy"].groupby("grade", sort=False):
+        comp = {e: float(g[e + "_wt"].iloc[0]) for e in ("C", "Mn", "Si", "Cr", "Ni", "Mo")}
+        out[grade.replace("_", " ")] = {"comp": comp, "T_aust": 845.0,
+                                        "j_pos": g.j_pos.to_numpy(float), "exp_HRC": g.target_hrc.to_numpy(float)}
+    return out
+
+ASM_BENCHMARKS = _load_benchmarks()
 
 def validate_and_calibrate_grade(grade_name):
     """Compare model predictions against published ASM benchmark points."""

@@ -31,27 +31,33 @@ tests/                    pytest suite (analytic solver check, physical limits, 
 .streamlit/config.toml    Theme
 ```
 
-## What is verified
+## Validation
 
-- Thermal solver vs the analytic infinite-cylinder solution (core temperature within 1 degC).
-- HV to HRC follows the ASTM E140 table.
-- Phase fractions sum to 100% and the core finishes cooling inside the simulated window.
-- Hardness never exceeds the carbon-controlled martensite ceiling; Jominy curves never rise with distance.
-- DI falls in handbook ranges (1045 ~0.9 in, 4140 ~4.3 in, 4340 ~5.6 in).
-- Jominy fit error against the 3 benchmark grades is computed live and shown in the UI: overall RMSE 3.9 HRC over 27 points (AISI 4340 0.7, AISI 1045 2.4, AISI 4140 6.3). AISI 4140 is the weak spot, not a typo.
+Benchmarks are attributed to SAE J1268 / ASTM A255, Lamont / ASM Vol. 4 and Grange-Baughman (attributions unverified). Details in `TECHNICAL.md`.
+
+| Check | Points | MAE (HRC) | RMSE (HRC) | Worst | Inside min-max |
+|---|---|---|---|---|---|
+| All Jominy + bar cores | 33 | 2.85 | 4.19 | 11.3 | 25 |
+| Jominy correlation | 26 | 1.96 | 3.10 | 9.4 | 23 |
+| Radial solver, bar cores | 7 | 6.18 | 6.85 | 11.3 | 2 |
+| Tempering (calibration) | 15 | 0.99 | 1.13 | 2.16 | - |
+
+Blind 12-point bar hold-out: MAE 6.7 HRC, 5 of 12 inside range.
 
 ## Model behaviour worth knowing
 
 - Transformation kinetics for ferrite/pearlite and bainite are scaled by the alloy's own Grossmann ideal
   diameter (`HARDENABILITY_EXPONENT` in `metallurgy_solver_1d.py`). This keeps the CCT behaviour consistent
   with the DI the app reports: 4140 at 50 mm in oil hardens through (DI ~5.5 in), while 150 mm does not.
-- The headline run uses a 1500-step time discretisation; a 6000-step reference changes the radial hardness
-  by less than 0.05 HRC.
+- The headline run uses 1500 time steps; a test checks large 4140 sections against 20000 steps (within 1.5 HRC).
 - Critical temperatures use Andrews-type correlations without the Cr and Cu terms. For 4140 the model's
   Ae3 (771 degC) is about 20 degC below the handbook Ac3 (~790 degC). The value is used consistently
   throughout, including the austenitization guard.
 
 ## Known limitations
+
+- Tempering baseline is fitted to the supplied curves, so it is not independently validated.
+- The radial solver misses 5 of 7 benchmark bar-core ranges.
 
 - The Jominy curve shape is fitted to only 3 grades, and the fit is uneven: worst single-point error is 10.4 HRC. Do not extrapolate to other grades without adding benchmark data.
 - The phase diagram draws plain-carbon Fe-Fe3C boundaries as reference and overlays the alloy's own Ae3/Ae1 computed by the model. For 4140 the model's Ae3 (771 degC) sits about 20 degC below the handbook value, so the dashed overlay visibly departs from the grey line. That gap is a real limitation of the critical-temperature coefficients, not a plotting error.

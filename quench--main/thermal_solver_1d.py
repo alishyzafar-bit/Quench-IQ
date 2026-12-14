@@ -35,6 +35,8 @@ def get_steel_cp(T):
     cp_arr = np.array([473, 519, 586, 712, 850, 1150, 620, 640])
     return np.interp(T, T_arr, cp_arr)
 
+H_SCALE = {"water": 1.0, "polymer": 1.0, "oil": 1.0}
+
 def get_quenchant_h(T_surf, medium="oil", agitation=1.0):
     """Dynamic heat transfer coefficient h(T) [W/(m^2.K)] across boiling regimes."""
     if medium.lower() == "water":
@@ -47,7 +49,7 @@ def get_quenchant_h(T_surf, medium="oil", agitation=1.0):
         T_points = np.array([20, 150, 300, 480, 600, 700, 850])
         h_points = np.array([400, 1000, 2400, 3000, 2600, 1200, 600])
 
-    h_val = np.interp(T_surf, T_points, h_points) * agitation
+    h_val = np.interp(T_surf, T_points, h_points) * agitation * H_SCALE.get(medium.lower(), 1.0)
     return float(h_val)
 
 def recommended_sim_time(dia_mm, medium="oil", agitation=1.0):

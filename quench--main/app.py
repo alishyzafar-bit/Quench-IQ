@@ -15,7 +15,6 @@ from jominy_calibration import (
     calculate_ideal_diameter_DI,
     predict_jominy_curve,
     validate_and_calibrate_grade,
-    validation_summary,
 )
 from industrial_features import (
     INDUSTRIAL_PRESETS,
@@ -26,6 +25,7 @@ from industrial_features import (
     compute_uncertainty_band,
     generate_compliance_report,
 )
+from design_search import design_search
 
 st.set_page_config(
     page_title="QuenchIQ — Quench & Temper Simulator",
@@ -76,11 +76,11 @@ st.markdown("""
 
 st.title("QuenchIQ — Quench & Temper Simulator")
 st.caption("Coupled 1D radial finite-difference solver | JMAK/Scheil + Koistinen-Marburger kinetics | ASTM A255 & E140")
-_val = validation_summary()
 st.info(
-    f"Screening model, not a certified design tool. Jominy fit error vs. {_val['n_grades']} ASM benchmark grades: "
-    f"RMSE {_val['overall_rmse']:.1f} HRC (max {_val['max_abs_error']:.1f} HRC). "
-    "Verify with measured hardness (ASTM E18) before any production decision."
+    "Screening model, not a certified design tool. Against supplied benchmarks attributed to SAE J1268 / ASTM A255 "
+    "and Lamont (ASM Vol. 4): Jominy RMSE 3.1 HRC (26 points), radial-solver bar core RMSE 6.9 HRC "
+    "(7 points, only 2 inside range; 12-point hold-out MAE 6.7 HRC). Tempering (Grange-Baughman form, baseline fitted to the supplied ASM Vol. 4 "
+    "and producer curves): max error 2.2 HRC on the fitting data. Verify with measured hardness (ASTM E18)."
 )
 
 # =====================================================================
@@ -99,13 +99,16 @@ grade_list = list(AISI_TOLERANCE_BANDS.keys())
 default_grade_idx = grade_list.index(preset["grade"]) if is_preset else 0
 
 st.sidebar.header("1. Material & Chemistry")
-grade = st.sidebar.selectbox("Select Alloy Grade", grade_list, index=default_grade_idx)
+grade = st.sidebar.selectbox("Select Alloy Grade", grade_list, index=default_grade_idx, disabled=is_preset)
 chem_mode = st.sidebar.radio(
     "Chemistry Specification",
     ("Nominal", "Custom Composition"),
     index=0,
     disabled=is_preset
 )
+
+if is_preset:
+    chem_mode = "Nominal"
 
 default_comp = AISI_TOLERANCE_BANDS[grade]["nom"]
 if chem_mode == "Custom Composition" and not is_preset:
@@ -135,6 +138,11 @@ st.sidebar.header("4. Tempering Cycle")
 apply_temper = st.sidebar.checkbox("Enable Post-Quench Tempering", value=bool(preset["apply_temper"]) if is_preset else True)
 T_temper = st.sidebar.slider("Tempering Temp (°C)", 150.0, 680.0, float(preset["T_temper"]) if is_preset else 520.0, 10.0, disabled=not apply_temper)
 t_temper = st.sidebar.slider("Tempering Time (hours)", 0.5, 8.0, float(preset["t_temper"]) if is_preset else 2.0, 0.5, disabled=not apply_temper)
+
+if is_preset and any(preset[k] != v for k, v in (("dia_mm", dia_mm), ("T_aust", T_aust), ("soak_min", soak_min),
+        ("medium", medium), ("agitation", agitation), ("T_fluid", T_fluid), ("apply_temper", apply_temper),
+        ("T_temper", T_temper), ("t_temper", t_temper))):
+    st.sidebar.warning("Settings have been changed from the selected preset.")
 
 # =====================================================================
 # ENVELOPE & AUSTENITIZATION GUARDS
@@ -271,12 +279,13 @@ with st.expander("Why did the model predict these values? (Physics Breakdown)"):
 # =====================================================================
 # INTERACTIVE CHARTS (4 CLEAN TABS)
 # =====================================================================
-tab1, tab2, tab3, tab4, tab5 = st.tabs((
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs((
     "Cooling",
     "Phase diagram",
     "Hardness profile",
     "Microstructure",
-    "Report"
+    "Report",
+    "Design search"
 ))
 
 with tab1:
@@ -459,7 +468,7 @@ with tab5:
         ]
         fig_jom.add_trace(go.Scatter(
             x=bench["j_pos"], y=bench["exp_HRC"], mode="markers",
-            name=f"ASM Published Benchmark ({grade}, RMSE={bench['RMSE_HRC']:.1f} HRC)",
+            name=f"SAE J1268 / ASTM A255 points ({grade}, RMSE={bench['RMSE_HRC']:.1f} HRC)",
             marker=dict(color="#fbbf24", size=10, symbol="diamond"),
             text=hover_txt,
             hoverinfo="text"
@@ -486,8 +495,8 @@ with tab5:
             + "\n".join(f"| {g} | {d:.2f} | {r:.1f} | {m:.1f} |" for g, r, m, d in _rows)
         )
         st.caption(
-            "Three grades are fitted, and not equally well: 4340 and 1045 track their published curves, "
-            "AISI 4140 is the weak case. Quote the per-grade number, not the average, and do not "
+            "Three grades are compared, and not equally well: AISI 1045 is the weak case."
+            " Quote the per-grade number, not the average, and do not "
             "extrapolate to grades outside this table."
         )
 
@@ -513,6 +522,17 @@ with tab5:
 * **Uncertainty quantification.** Monte Carlo ensemble ($n = 10$) propagating AISI chemistry specification bands and $\pm 25\%$ quenchant heat-transfer coefficient $h(T)$ variation into $p_{10}\text{–}p_{90}$ hardness bounds.
 * **Kinetics.** Ferrite/pearlite and bainite use JMAK + Scheil additivity, with incubation times scaled by the alloy's Grossmann DI so CCT behaviour matches the hardenability reported; martensite uses Koistinen-Marburger kinetics.
 * **Jominy / DI.** DI follows ASTM A255 multiplying factors with a carbon base-diameter curve peaking near 0.80 wt% C.
-* **Known limits.** Plain-carbon and low-alloy steels only (fitted to 1045, 4140, 4340; Jominy RMSE 3.9 HRC, max error 10.4 HRC). No carburizing, no residual stress/distortion FEM. Not validated for CQI-9 or AMS 2759.
+* **Known limits.** Plain-carbon and low-alloy steels only (fitted to 1045, 4140, 4340; Jominy RMSE 3.1 HRC, max error 9.4 HRC). No carburizing, no residual stress/distortion FEM. Not validated for CQI-9 or AMS 2759.
         """
     )
+
+with tab6:
+    st.subheader("Find a grade, quenchant and tempering temperature")
+    target = st.slider("Target core hardness (HRC)", 25, 55, 35)
+    st.caption(f"Uses the {dia_mm:.0f} mm diameter and other sidebar settings, nominal chemistry, 2 h temper.")
+    if st.button("Search"):
+        rows = design_search(target, dia_mm, T_aust, soak_min, agitation, T_fluid)
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+        else:
+            st.info("No combination reaches this core hardness with a 150-680 °C temper.")

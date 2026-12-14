@@ -6,7 +6,8 @@ from metallurgy_solver_1d import (
     predict_radial_hardness,
 )
 from jominy_calibration import calculate_ideal_diameter_DI
-from hardness_utils import hrc_to_hv, hv_to_hrc
+from hardness_utils import max_martensite_hrc
+from tempering_model import martensite_hrc
 
 INDUSTRIAL_PRESETS = {
     "Custom (Use Sliders Below)": None,
@@ -83,7 +84,7 @@ def check_calibration_envelope(comp, dia_mm):
     warnings = []
     C = comp.get('C', 0.40)
     if C < 0.30 or C > 0.55:
-        warnings.append(f"Carbon ({C:.2f} wt%) is outside the calibrated medium-carbon range (0.35–0.50 wt%).")
+        warnings.append(f"Carbon ({C:.2f} wt%) is outside the calibrated medium-carbon range (0.30–0.55 wt%).")
     if comp.get('Cr', 0.0) > 1.30 or comp.get('Ni', 0.0) > 2.20 or comp.get('Mo', 0.0) > 0.35:
         warnings.append("Alloying content exceeds the 1045/4140/4340 calibration envelope; extrapolation error may be high.")
     if dia_mm < 15.0 or dia_mm > 125.0:
@@ -96,38 +97,15 @@ def calculate_tempered_hardness(as_quenched_HRC, phase_results, comp, T_temper_C
         return as_quenched_HRC.copy(), 0.0
 
     C = comp.get('C', 0.40)
-    Cr = comp.get('Cr', 0.0)
-    Mo = comp.get('Mo', 0.0)
-    Si = comp.get('Si', 0.25)
+    HJP = (T_temper_C + 273.15) * (20.0 - 2.5 * C + np.log10(max(time_hours, 0.05)))
+    # Softening of martensite relative to as-quenched; ramps in between 100 and 205 C
+    ramp = min(1.0, (T_temper_C - 100.0) / 105.0)
+    model = martensite_hrc(comp, max(T_temper_C, 205.0), max(time_hours, 0.05))
+    delta = ramp * max(0.0, max_martensite_hrc(C) - model)
 
-    C_hj = 20.0 - 2.5 * C
-    T_K = T_temper_C + 273.15
-    HJP = T_K * (C_hj + np.log10(max(time_hours, 0.05)))
-
-    # Calibrated softening slope against ASM Vol. 4 tempering curves (e.g. 4140 @ 520 C/2h -> ~36-38 HRC)
-    base_tempered_M = 64.0 * np.sqrt(C / 0.40) - 0.0056 * max(0.0, HJP - 9500.0)
-    alloy_retardation = (1.6 * Cr + 3.8 * Mo + 1.4 * Si) * (max(0.0, HJP - 11500.0) / 3000.0)
-
-    sec_peak = 0.0
-    if 475.0 <= T_temper_C <= 575.0 and (Mo > 0.1 or Cr > 0.8):
-        sec_peak = 1.5 * Mo + 0.5 * Cr
-
-    hrc_tempered_M = float(np.clip(base_tempered_M + alloy_retardation + sec_peak, 20.0, 65.0))
-    hv_tempered_M = hrc_to_hv(hrc_tempered_M)
-
-    n_nodes = len(as_quenched_HRC)
-    tempered_HRC = np.zeros(n_nodes)
-
-    for i in range(n_nodes):
-        x_m = phase_results["X_martensite"][i]
-        x_other = 1.0 - x_m
-        hv_aq = hrc_to_hv(as_quenched_HRC[i])
-        hv_m_eff = min(hv_aq, hv_tempered_M)
-        hv_other_eff = hv_aq * (1.0 - 0.15 * max(0.0, (T_temper_C - 200.0) / 450.0))
-        hv_mixed = x_m * hv_m_eff + x_other * hv_other_eff
-        tempered_HRC[i] = hv_to_hrc(hv_mixed)
-
-    return tempered_HRC, float(HJP)
+    x_m = phase_results["X_martensite"]
+    tempered = as_quenched_HRC - delta * (x_m + 0.3 * (1.0 - x_m))
+    return np.maximum(tempered, np.minimum(as_quenched_HRC, 20.0)), float(HJP)
 
 def assess_quench_cracking_flag(time_arr, T_history, phase_results, comp, dia_mm, medium="oil", agitation=1.0):
     """Qualitative quench-cracking flag based on known failure-mode combinations (not a stress FEM)."""
@@ -181,10 +159,11 @@ def compute_uncertainty_band(
 
     for _ in range(n_samples):
         if chem_mode == "Nominal" and band_limits is not None:
-            comp_i = {
-                el: float(rng.uniform(band_limits["min"][el], band_limits["max"][el]))
-                for el in base_comp
-            }
+            # Symmetric about nominal, staying inside the specification
+            comp_i = {}
+            for el, val in base_comp.items():
+                half = max(0.0, min(val - band_limits["min"][el], band_limits["max"][el] - val))
+                comp_i[el] = float(rng.uniform(val - half, val + half))
         else:
             comp_i = {}
             for el, val in base_comp.items():

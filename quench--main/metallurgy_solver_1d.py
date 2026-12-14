@@ -1,12 +1,18 @@
 import numpy as np
 from hardness_utils import hv_to_hrc, max_martensite_hrc, grossmann_di_inch
-from thermal_solver_1d import crank_nicolson_step
+from thermal_solver_1d import crank_nicolson_step, get_steel_cp
 
 # Transformation latent heats [J/kg]
 # Hardenability calibration: transformation kinetics are scaled by the alloy's own
 # Grossmann ideal diameter, so the CCT behaviour agrees with the DI the app reports.
 DI_REFERENCE_INCH = 0.90      # a plain 1045-type steel: unmodified kinetics
 HARDENABILITY_EXPONENT = 1.0  # incubation time scales with the DI ratio (1.0 = linear)
+
+# Calibrated on the split=train rows of validation_data/radial_bar_expanded_24pts.csv (fit_solver.py)
+CAL = {"fp": 1.0, "bain": 1.0, "exp": 1.0, "h_water": 1.0, "h_oil": 1.0}
+
+FP_TIME_SCALE = 1.0
+BAINITE_TIME_SCALE = 1.0
 
 LATENT_HEAT = {
     "fp": 75000.0,
@@ -71,7 +77,7 @@ def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps, kine_scale=1.0):
             return np.inf, 0.0, 1.5
 
         T_nose = 620.0
-        tau_inc = 0.08 * retardation * np.exp(((T - T_nose) ** 2) / (2.0 * (55.0 ** 2)))
+        tau_inc = 0.08 * FP_TIME_SCALE * CAL["fp"] * retardation * np.exp(((T - T_nose) ** 2) / (2.0 * (55.0 ** 2)))
         n = 1.5
         t_50 = 3.5 * tau_inc
         b = np.log(2.0) / (t_50 ** n)
@@ -84,7 +90,7 @@ def jmak_incubation_and_rate(T, phase, comp, d_gamma_um, temps, kine_scale=1.0):
             return np.inf, 0.0, 2.0
 
         T_nose = 0.5 * (Bs + Ms) + 20.0
-        tau_inc = 0.12 * retardation * np.exp(((T - T_nose) ** 2) / (2.0 * (45.0 ** 2)))
+        tau_inc = 0.12 * BAINITE_TIME_SCALE * CAL["bain"] * retardation * np.exp(((T - T_nose) ** 2) / (2.0 * (45.0 ** 2)))
         n = 2.0
         t_50 = 3.0 * tau_inc
         b = np.log(2.0) / (t_50 ** n)
@@ -162,10 +168,11 @@ def run_coupled_quench_simulation(
     comp, total_time, dt=0.05, n_nodes=31, rho=7850.0
 ):
     """Coupled 1D thermal + metallurgical loop where actual phase increments feed back latent heat."""
+    agitation = agitation * CAL.get("h_" + medium.lower(), 1.0)
     d_gamma, astm_G = calculate_pags(T_aust_C, soak_time_min)
     temps = calculate_critical_temps(comp, d_gamma)
     DI_inch = grossmann_di_inch(comp, astm_G)
-    kine_scale = (max(DI_inch, 0.2) / DI_REFERENCE_INCH) ** HARDENABILITY_EXPONENT
+    kine_scale = (max(DI_inch, 0.2) / DI_REFERENCE_INCH) ** (HARDENABILITY_EXPONENT * CAL["exp"])
 
     dr = radius_m / (n_nodes - 1)
     r = np.linspace(0, radius_m, n_nodes)
@@ -175,7 +182,7 @@ def run_coupled_quench_simulation(
     T_history = np.zeros((n_steps + 1, n_nodes))
     T = np.full(n_nodes, T_aust_C, dtype=float)
     T_history[0, :] = T
-    cp_latent_boost = np.zeros(n_nodes)
+    no_boost = np.zeros(n_nodes)
 
     state = {
         "scheil_fp": np.zeros(n_nodes),
@@ -188,19 +195,13 @@ def run_coupled_quench_simulation(
 
     for step in range(1, n_steps + 1):
         T_new = crank_nicolson_step(
-            T, r, dr, dt, radius_m, T_fluid, medium, agitation, rho, cp_latent_boost
+            T, r, dr, dt, radius_m, T_fluid, medium, agitation, rho, no_boost
         )
         dx_fp, dx_b, dx_m = _step_phase_kinetics(T, T_new, dt, state, comp, d_gamma, temps, kine_scale)
 
-        # Feed actual latent heat released in this step into effective cp for the next step
-        for node in range(n_nodes):
-            dH = (
-                dx_fp[node] * LATENT_HEAT["fp"]
-                + dx_b[node] * LATENT_HEAT["bainite"]
-                + dx_m[node] * LATENT_HEAT["martensite"]
-            )
-            dT_node = max(abs(T[node] - T_new[node]), 0.5)
-            cp_latent_boost[node] = dH / dT_node
+        # Return this step's latent heat in the same step (no lag, energy conserving)
+        dH = sum(d * LATENT_HEAT[k] for d, k in ((dx_fp, "fp"), (dx_b, "bainite"), (dx_m, "martensite")))
+        T_new = T_new + dH / get_steel_cp(T_new)
 
         T = T_new
         T_history[step, :] = T

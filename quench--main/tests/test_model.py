@@ -87,13 +87,12 @@ def test_jominy_physical_limits():
         assert np.all(np.diff(res["HRC"]) <= 1e-9), "Jominy curve must not rise with distance"
 
 def test_jominy_fit_error_is_bounded():
-    # Documented per-grade fit quality: 4340 and 1045 track their curves closely,
-    # 4140 is the known weak grade. Bounds are set to the measured values plus a
+    # Errors against validation_data Jominy points; 1045 is the weak grade. Bounds are set to the measured values plus a
     # margin for numerical drift, not widened to let a regression through.
     v = validation_summary()
-    assert v["per_grade"]["AISI 4340"] < 1.5
-    assert v["per_grade"]["AISI 1045"] < 3.5
-    assert v["per_grade"]["AISI 4140"] < 7.0
+    assert v["per_grade"]["AISI 4340"] < 2.0
+    assert v["per_grade"]["AISI 1045"] < 5.0
+    assert v["per_grade"]["AISI 4140"] < 2.0
     assert v["overall_rmse"] < 5.0
 
 
@@ -132,3 +131,21 @@ def test_tempering_softens_monotonically():
     hrc_300, _ = calculate_tempered_hardness(hrc_aq, ph, comp, T_temper_C=300.0, time_hours=2.0)
     hrc_540, _ = calculate_tempered_hardness(hrc_aq, ph, comp, T_temper_C=540.0, time_hours=2.0)
     assert hrc_540[-1] < hrc_300[-1] < hrc_aq[-1]
+
+def test_low_temperature_temper_softens_martensite():
+    comp = AISI_TOLERANCE_BANDS["AISI 1045"]["nom"]
+    _, _, ph, aq = _run("AISI 1045", "water", 25)
+    hrc, _ = calculate_tempered_hardness(aq, ph, comp, T_temper_C=200.0, time_hours=1.0)
+    assert 0.5 < aq[-1] - hrc[-1] < 8.0  # supplied 1045 data: about 7 HRC
+
+
+@pytest.mark.parametrize("dia", [125, 150])
+def test_time_step_convergence_large_section(dia):
+    comp = AISI_TOLERANCE_BANDS["AISI 4140"]["nom"]
+    tt = ts.recommended_sim_time(dia, "oil")
+    out = []
+    for n in (1500, 20000):
+        _, _, _, t, _, T, ph = run_coupled_quench_simulation(
+            dia / 2000.0, 850.0, 30.0, 30.0, "oil", 1.0, comp, tt, dt=tt / n, n_nodes=31)
+        out.append(predict_radial_hardness(t, T, ph, comp))
+    assert np.max(np.abs(out[0] - out[1])) < 1.5
